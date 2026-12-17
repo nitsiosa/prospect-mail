@@ -22,10 +22,33 @@ let lastUnreadNotificationTime;
 let lastCalendarNotificationTime;
 let lastUnreadCount = 0;           // last value pushed to the tray badge
 let lastNotifiedCount = 0;         // last value for which a notification fired (separate from tray)
-let lastReminderCount = 0;          // Track previous reminder count
+let lastReminderCount = 0;         // last reminder count for which calendar state was recorded
 let handlerRetryTimer;
 let loginCheckStarted = false;
 const activeHandlers = new Set();
+
+// B1: Two-poll confirmation for lastNotifiedCount lowering.
+// A transient OWA title re-render can briefly return 0 (no count in title).
+// We only lower lastNotifiedCount after seeing the same lower value on two
+// consecutive polls so a single transient zero does not false-lower the baseline.
+let pendingLowerCount = -1;
+
+// B2: First-start vs rebind distinction.
+// On first start (hasBaselined === false), the baseline call sets lastNotifiedCount
+// to suppress startup spam.  On rebind (hasBaselined already true), the baseline
+// call must NOT reset lastNotifiedCount so mail arriving while detached still fires.
+let hasBaselined = false;
+
+// B3/B4: Module-level observer and pane refs for watchdog and proper teardown.
+// Without these the old MutationObserver stays connected to the detached subtree,
+// debounce timers can fire against stale elements, and duplicate observers accumulate.
+let unreadObserver = null;         // MutationObserver for the inbox left-panel
+let calendarObserver = null;       // MutationObserver for the notification pane
+let notificationPaneRef = null;    // live ref for the calendar watchdog poll
+
+// Stored interval callback — set when setInterval fires, exposed for direct
+// test invocation (avoids having to advance real wall-clock time in unit tests).
+let _currentIntervalTick = null;
 
 // Send only a narrow notification request. The main process validates it and
 // supplies the title/body so web content cannot forge arbitrary notifications.
@@ -157,6 +180,33 @@ const formatReminderDetails = (reminderElements) => {
   return details.join("\n").slice(0, 1000);
 };
 
+// ── Teardown and rebind helpers ───────────────────────────────────────────────
+
+// Disconnect the unread observer, cancel all debounce timers for the unread
+// handler, clear the interval, and remove from activeHandlers.  Calling this
+// before every rebind prevents duplicate observers and stale timer fires.
+const teardownUnreadHandler = () => {
+  if (unreadObserver) { unreadObserver.disconnect(); unreadObserver = null; }
+  if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+  debounce.cancel('unread-mutation');
+  activeHandlers.delete('outlookWebAppUnread');
+  pendingLowerCount = -1;
+};
+
+// Disconnect the calendar observer and clean up its handler state.
+const teardownCalendarHandler = () => {
+  if (calendarObserver) { calendarObserver.disconnect(); calendarObserver = null; }
+  notificationPaneRef = null;
+  debounce.cancel('notification-mutation');
+  activeHandlers.delete('outlookWebAppNotifications');
+};
+
+// Schedule a full re-init, cancelling any in-flight retry first.
+const scheduleRebind = () => {
+  if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
+  handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+};
+
 const observeUnreadHandlers = {
   outlookWebAppUnread: () => {
     // Find inbox element by semantic attribute (more stable than CSS classes)
@@ -194,15 +244,16 @@ const observeUnreadHandlers = {
     };
 
     const checkUnread = (checkOnlyZeroUnread) => {
-      // Detect detached inbox node (OWA folder-pane re-render) and schedule rebind.
+      // B4: Detect detached inbox node using isConnected.
       // isConnected returns false once the element is removed from the live document.
+      // Poll-triggered detachment cannot be detected by the MutationObserver alone
+      // (the observer fires on the leftPanel, but if the inbox element's parent is
+      // replaced with no further mutation on the already-detached subtree, the
+      // callback never fires).  The periodic poll here is the safety net.
       if (!inboxElement.isConnected) {
         console.log('[Harbour] Inbox element detached; clearing handler for rebind');
-        clearInterval(unreadCheckTimer);
-        unreadCheckTimer = null;
-        activeHandlers.delete('outlookWebAppUnread');
-        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
-        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        teardownUnreadHandler();
+        scheduleRebind();
         return;
       }
 
@@ -218,17 +269,48 @@ const observeUnreadHandlers = {
         lastUnreadCount = unread;
       }
 
+      // B2: First-start baseline vs rebind.
+      // On the VERY FIRST baseline call (hasBaselined === false), set lastNotifiedCount
+      // to suppress startup spam for pre-existing unread mail.
+      // On a REBIND baseline (hasBaselined already true), skip the reset so mail that
+      // arrived while the handler was detached still fires a notification.
+      if (checkOnlyZeroUnread && !hasBaselined) {
+        lastNotifiedCount = unread;
+        hasBaselined = true;
+        return; // Nothing more to do on first start.
+      }
+
+      // B1: Lower lastNotifiedCount when the user has genuinely read mail.
+      // Guard against transient no-count OWA titles (e.g. "Inbox" with no "(N)")
+      // that parseUnreadTitle maps to 0.  Require the same lower value on two
+      // consecutive polls before actually lowering, so a single-poll transient
+      // does not falsely reset the baseline and suppress the next real alert.
+      //
+      // Limitation: when the net count is unchanged (read one, receive one) we
+      // cannot distinguish new mail without a message-identity source.
+      if (unread < lastNotifiedCount) {
+        if (pendingLowerCount === unread) {
+          // Confirmed on second consecutive poll — user has genuinely read mail.
+          console.log(`[Harbour] Confirmed lower unread (${lastNotifiedCount}→${unread}); lowering lastNotifiedCount`);
+          lastNotifiedCount = unread;
+          pendingLowerCount = -1;
+        } else {
+          // First time seeing this lower value — wait for confirmation next poll.
+          console.log(`[Harbour] Pending lower unread (${lastNotifiedCount}→${unread}); waiting for confirmation`);
+          pendingLowerCount = unread;
+        }
+      } else {
+        // Count is not lower (or went back up) — discard any pending confirmation.
+        pendingLowerCount = -1;
+      }
+
       // Show a notification only on a real increase compared to the last
-      // notified count, and not during the baseline initialisation call.
+      // notified count, and not during a baseline/rebind call.
       // Using lastNotifiedCount (not lastUnreadCount) is deliberate: when a
       // notification is throttled we do NOT advance lastNotifiedCount, so the
       // next periodic poll (5 s) will see the pending increase again and fire
       // once the throttle window has cleared — "deferred/grouped" rather than
       // dropped.
-      //
-      // Limitation: when the net count is unchanged (read one, receive one) we
-      // cannot distinguish new mail without a message-identity source; that case
-      // is intentionally not over-promised here.
       if (unread > lastNotifiedCount && !checkOnlyZeroUnread) {
         const now = new Date();
         const timeSinceLastNotification = lastUnreadNotificationTime
@@ -259,12 +341,6 @@ const observeUnreadHandlers = {
           console.log(`Unread notification throttled; pending increase will retry on next poll`);
         }
       }
-
-      // Baseline: sync lastNotifiedCount to suppress alerts for mail that
-      // was already unread before the observer started.
-      if (checkOnlyZeroUnread) {
-        lastNotifiedCount = unread;
-      }
     };
 
     // Find the navigation pane using semantic attribute (more stable than CSS classes)
@@ -278,23 +354,26 @@ const observeUnreadHandlers = {
 
     console.log("Successfully found inbox element and navigation panel");
 
+    // B4: Tear down any previous observer before creating a new one, so that
+    // reconnects after a detach never leave a duplicate observer running.
+    teardownUnreadHandler();
+
     // Observe for DOM changes. If leftPanel is replaced (OWA SPA navigation),
     // detect it in the callback and schedule a full rebind rather than
     // continuing to observe a detached node.
-    const observer = new MutationObserver(() => {
+    // NOTE: if the inbox element's parent is replaced without any further mutation
+    // on the now-detached subtree, this callback may never fire.  The periodic
+    // poll's isConnected check in checkUnread() is the safety net for that case.
+    unreadObserver = new MutationObserver(() => {
       if (!leftPanel.isConnected) {
-        console.log('[Harbour] Navigation panel detached; scheduling rebind');
-        observer.disconnect();
-        clearInterval(unreadCheckTimer);
-        unreadCheckTimer = null;
-        activeHandlers.delete('outlookWebAppUnread');
-        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
-        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        console.log('[Harbour] Navigation panel detached (mutation); scheduling rebind');
+        teardownUnreadHandler();
+        scheduleRebind();
         return;
       }
       debounce(checkUnread, CONFIG.mutationDebounceMs, "unread-mutation");
     });
-    observer.observe(leftPanel, {
+    unreadObserver.observe(leftPanel, {
       attributes: true,
       childList: true,
       subtree: true,
@@ -302,16 +381,21 @@ const observeUnreadHandlers = {
 
     // Periodic safety net for changes the mutation observer might miss.
     // Runs a full check (checkOnlyZeroUnread=false) so it can also notify on a
-    // real increase. Passing true here silently advanced lastUnreadCount without
-    // notifying, so when the poll fired before the observer's debounced check a
-    // newly-arrived mail was swallowed (see #415). The unread>lastNotifiedCount
-    // guard plus the anti-spam throttle still prevent duplicate notifications.
-    if (unreadCheckTimer) {
-      clearInterval(unreadCheckTimer);
-    }
-    unreadCheckTimer = setInterval(() => {
+    // real increase.  Also provides the B3 calendar-pane watchdog: a fully
+    // detached notification pane cannot be detected by its own MutationObserver,
+    // so we poll its isConnected state here too.
+    _currentIntervalTick = () => {
       checkUnread(false);
-    }, CONFIG.unreadCheckIntervalMs);
+      // B3: Calendar-pane watchdog.
+      if (activeHandlers.has('outlookWebAppNotifications') && notificationPaneRef) {
+        if (!notificationPaneRef.isConnected) {
+          console.log('[Harbour] Calendar pane detached (watchdog); scheduling rebind');
+          teardownCalendarHandler();
+          scheduleRebind();
+        }
+      }
+    };
+    unreadCheckTimer = setInterval(_currentIntervalTick, CONFIG.unreadCheckIntervalMs);
 
     // Establish the baseline without notifying about messages that predate app
     // startup. Always syncs the tray badge (even if 0) to clear any stale state
@@ -332,13 +416,22 @@ const observeUnreadHandlers = {
 
     console.log("Successfully found notification pane");
 
+    // B3/B4: Store ref at module level so the unread-poll watchdog can check it.
+    notificationPaneRef = notificationPane;
+    // Tear down any stale calendar handler before registering a new one.
+    teardownCalendarHandler();
+    // Restore the ref after teardown (teardown clears it).
+    notificationPaneRef = notificationPane;
+
     const checkNotifications = (suppressNotification = false) => {
       // Detect detached notification pane (OWA re-render) and schedule rebind.
+      // The MutationObserver callback also checks this, but a replaced parent
+      // with no further mutation on the detached subtree may not fire the callback.
+      // The B3 watchdog in the unread poll interval is the safety net for that.
       if (!notificationPane.isConnected) {
-        console.log('[Harbour] Notification pane detached; scheduling rebind');
-        activeHandlers.delete('outlookWebAppNotifications');
-        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
-        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        console.log('[Harbour] Notification pane detached (checkNotifications); scheduling rebind');
+        teardownCalendarHandler();
+        scheduleRebind();
         return false;
       }
 
@@ -385,17 +478,16 @@ const observeUnreadHandlers = {
     };
 
     // Observe for DOM changes. If the pane is replaced, detect and rebind.
-    const observer = new MutationObserver(() => {
+    calendarObserver = new MutationObserver(() => {
       if (!notificationPane.isConnected) {
-        observer.disconnect();
-        activeHandlers.delete('outlookWebAppNotifications');
-        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
-        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        console.log('[Harbour] Notification pane detached (mutation); scheduling rebind');
+        teardownCalendarHandler();
+        scheduleRebind();
         return;
       }
       debounce(checkNotifications, CONFIG.mutationDebounceMs, "notification-mutation");
     });
-    observer.observe(notificationPane, {
+    calendarObserver.observe(notificationPane, {
       childList: true,
       subtree: true,
     });
@@ -447,12 +539,18 @@ const initializeEmailMonitoring = () => {
 const debounce = (() => {
   const timers = {};
 
-  return (callback, wait, id = "default") => {
-    if (timers[id]) {
-      clearTimeout(timers[id]);
-    }
+  const fn = (callback, wait, id = "default") => {
+    if (timers[id]) clearTimeout(timers[id]);
     timers[id] = setTimeout(callback, wait);
   };
+
+  // B4: Cancel a specific debounce timer by id so teardown doesn't leave
+  // a stale callback scheduled against a detached element.
+  fn.cancel = (id = "default") => {
+    if (timers[id]) { clearTimeout(timers[id]); delete timers[id]; }
+  };
+
+  return fn;
 })();
 
 // Auto-start only in the page (where this script is injected via
@@ -482,22 +580,52 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       lastUnreadCount = 0;
       lastNotifiedCount = 0;
       lastUnreadNotificationTime = undefined;
+      lastReminderCount = 0;
+      lastCalendarNotificationTime = undefined;
+      pendingLowerCount = -1;
+      hasBaselined = false;
     },
     // Expose for assertions in tests.
     _getLastNotifiedCount() { return lastNotifiedCount; },
     _getLastUnreadCount() { return lastUnreadCount; },
+    _getPendingLowerCount() { return pendingLowerCount; },
+    _isHasBaselined() { return hasBaselined; },
     // Test hook: run the email monitoring initialisation with the caller's
     // global window/document already set up. Returns the activeHandlers set.
     _initializeForTest() {
       activeHandlers.clear();
-      if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+      teardownUnreadHandler();
+      teardownCalendarHandler();
       if (handlerRetryTimer) { clearTimeout(handlerRetryTimer); handlerRetryTimer = null; }
+      hasBaselined = false;
+      pendingLowerCount = -1;
       initializeEmailMonitoring();
       return activeHandlers;
     },
-    // Test hook: cancel all live timers so Node's event loop can drain.
+    // Test hook: simulate a handler rebind (the retry timer firing initializeEmailMonitoring)
+    // WITHOUT resetting hasBaselined.  Use this instead of _initializeForTest() when the
+    // scenario under test is a reconnect after a detach, not a first startup.
+    _simulateRebindForTest() {
+      activeHandlers.clear();
+      teardownUnreadHandler();
+      teardownCalendarHandler();
+      if (handlerRetryTimer) { clearTimeout(handlerRetryTimer); handlerRetryTimer = null; }
+      // hasBaselined intentionally NOT reset — rebind must keep the existing baseline
+      // so mail that arrived during detach still triggers an alert (B2 fix).
+      pendingLowerCount = -1;
+      initializeEmailMonitoring();
+      return activeHandlers;
+    },
+    // Test hook: synchronously invoke one interval tick (checkUnread + watchdog)
+    // without advancing real wall-clock time.  Requires _initializeForTest() to
+    // have been called first so _currentIntervalTick is set.
+    _forceIntervalTickForTest() {
+      if (typeof _currentIntervalTick === 'function') _currentIntervalTick();
+    },
+    // Test hook: cancel all live timers and disconnect observers so Node's event loop can drain.
     _clearTimersForTest() {
-      if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+      teardownUnreadHandler();
+      teardownCalendarHandler();
       if (handlerRetryTimer) { clearTimeout(handlerRetryTimer); handlerRetryTimer = null; }
       activeHandlers.clear();
     },
