@@ -1,5 +1,11 @@
 # Harbour Mail Wayland prototype — execution status
 
+> 17 December 2026 repair candidate: source changes only. The historical build,
+> installation and remote validation entries below describe earlier artifacts.
+> They do not validate this repair branch. Current Node suite: 79/79 pass;
+> live corporate acceptance and prolonged runtime stability remain unverified.
+
+
 **Maintained by Cursor. Update after every phase.**
 
 Project state: `READY_FOR_HUMAN_TESTING`
@@ -19,10 +25,10 @@ Environment: `Ubuntu 24.04.5 LTS / GNOME Wayland / x86_64 / Node 24.22.0 / npm 1
 | E. Security hardening | AUTO_PASS (code) | Scoped IPC, guarded navigation/popups, private notification default, redacted logging, production audit clean |
 | F. Debian build and handoff | AUTO_PASS (build/install) / NEEDS_HUMAN (uninstall) | Harbour Mail package built, inspected, upgraded in place and launched; profile/default handler preserved |
 
-Automated tests: `AUTO_PASS — 65/65 local Node tests (54 original + 11 new unread-observer regression tests), 2026-12-17`
+Automated tests: `AUTO_PASS — 79/79 local Node tests, 2026-12-17; live corporate/runtime acceptance remains blocked or not tested`
 Security review: `AUTO_PASS (source/runtime boundaries) — npm audit --omit=dev: 0 vulnerabilities; full audit: 8 moderate development-only findings in electron-builder's legacy global-agent chain`
 Debian artifact: `dist/prospect-mail_1.3.1_amd64.deb — SHA256 f1521baab78d288bda2a3bf7b69452e96a47a758f54d54180d4f696d5bccec73`
-Ready for human testing: `YES — local and remote automated gates green; live acceptance is not implied`
+Ready for human testing: `REVIEW CANDIDATE ONLY — no new package built or installed; live alerts, corporate workflows and stability gates remain open`
 Live corporate acceptance: `NOT_RUN`
 
 ## NEEDS_HUMAN queue
@@ -30,7 +36,7 @@ Live corporate acceptance: `NOT_RUN`
 - Do not provide credentials, tokens, cookies, tenant IDs or private mailbox/calendar content.
 
 ## Recent activity (prepend entries)
-- [2026-12-17 alert/recovery fixes] Priority reliability fixes on branch fix/alerts-recovery-20261217t141946z. Separated lastNotifiedCount from lastUnreadCount: throttled alerts are deferred to next poll instead of dropped. Added isConnected checks in both MutationObserver callbacks and periodic poll; detached pane triggers handler rebind. Baseline checkUnread(true) now always calls updateUnread (even 0) to clear stale badge after reload. Added bounded render-process-gone/unresponsive recovery: background crash -> silent reload (max 2 in 30s); focused/auth crash -> notification; crash loop -> stop + notify user; 20s unresponsive grace period. 11 new regression tests added (65/65 total). STATUS/DECISIONS updated.
+- [2026-12-17 alert/recovery fixes] Priority reliability fixes on branch fix/alerts-recovery-20261217t141946z. Separated lastNotifiedCount from lastUnreadCount: throttled alerts are deferred to next poll instead of dropped. Added isConnected checks in both MutationObserver callbacks and periodic poll; detached pane triggers handler rebind. Baseline checkUnread(true) now always calls updateUnread (even 0) to clear stale badge after reload. Added bounded render-process-gone/unresponsive recovery: background crash -> silent reload (max 2 in 30s); focused/auth crash -> notification; crash loop -> stop + notify user; 20s unresponsive grace period. Initial tests were subsequently replaced/extended; current total is 79/79, including calendar-only retry and controller recovery cases. STATUS/DECISIONS updated.
 - [2026-10-21 Harbour rebrand] Renamed all user-visible app/package/window/tray/notification/About surfaces to Harbour Mail and replaced package/runtime/macOS artwork with the supplied Harbour Tide icon. Retained `prospect-mail` technical IDs and the existing profile/session.
 - [2026-10-21 installed validation] Upgraded the installed package in place to `/opt/Harbour Mail`, confirmed old files were removed, profile mode remained 0700, AppArmor points to the new path, the renderer has sandbox + `NoNewPrivs=1` + `Seccomp=2`, and native Wayland is active.
 - [2026-10-21 mailto correction] Real installation showed that a system desktop `MimeType` can alter Ubuntu's fallback mail handler. Removed that association, restored/verified Thunderbird, and added an explicit reversible tray opt-in using a user-level desktop entry.

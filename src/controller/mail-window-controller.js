@@ -738,9 +738,8 @@ class MailWindowController {
     // recovery action — Electron fires this event for clean exits too.
     if (reason === 'clean-exit') return;
 
-    // If the user is focused on the window they may have an in-progress compose
-    // draft. Do not silently reload under their cursor — surface a notification
-    // so they can decide to restart.
+    // Let a focused user choose when to reload or retry sign-in. A crashed
+    // renderer has already lost its in-memory state; notifications do not save it.
     const isFocused = this.win.isFocused();
 
     // Don't auto-reload during an auth flow: the page navigated to a login URL.
@@ -748,6 +747,18 @@ class MailWindowController {
       ? this.win.webContents.getURL()
       : '';
     const isAuth = isAuthenticationUrl(currentUrl);
+
+    if (isFocused || isAuth) {
+      // Notify but don't reload: protect the user's focused session.
+      this.showAppNotification(
+        `${APP_NAME} encountered an error`,
+        isFocused
+          ? 'The page crashed. Choose Reload from the tray menu to recover.'
+          : 'The page crashed during sign-in. Choose Reload from the tray menu to try again.'
+      );
+      return;
+    }
+
 
     const now = Date.now();
 
@@ -766,21 +777,11 @@ class MailWindowController {
       );
       this.showAppNotification(
         `${APP_NAME} keeps crashing`,
-        'Please close and reopen Harbour Mail to recover.'
+        'Choose Quit from the tray menu, then start Harbour Mail again.'
       );
       return;
     }
 
-    if (isFocused || isAuth) {
-      // Notify but don't reload: protect the user's focused session.
-      this.showAppNotification(
-        `${APP_NAME} encountered an error`,
-        isFocused
-          ? 'The page crashed. Close and reopen Harbour Mail to recover.'
-          : 'The page crashed during sign-in. Please restart to try again.'
-      );
-      return;
-    }
 
     // Background window, recoverable crash: silently reload.
     console.log(`[${APP_NAME}] Reloading after renderer crash (attempt ${this.rendererCrashCount})`);

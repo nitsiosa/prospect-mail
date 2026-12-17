@@ -18,6 +18,8 @@ const CONFIG = {
 };
 
 let unreadCheckTimer;
+let calendarWatchdogTimer = null;
+let _currentCalendarTick = null;
 let lastUnreadNotificationTime;
 let lastCalendarNotificationTime;
 let lastUnreadCount = 0;           // last value pushed to the tray badge
@@ -188,6 +190,7 @@ const formatReminderDetails = (reminderElements) => {
 const teardownUnreadHandler = () => {
   if (unreadObserver) { unreadObserver.disconnect(); unreadObserver = null; }
   if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+  _currentIntervalTick = null;
   debounce.cancel('unread-mutation');
   activeHandlers.delete('outlookWebAppUnread');
   pendingLowerCount = -1;
@@ -197,6 +200,8 @@ const teardownUnreadHandler = () => {
 const teardownCalendarHandler = () => {
   if (calendarObserver) { calendarObserver.disconnect(); calendarObserver = null; }
   notificationPaneRef = null;
+  if (calendarWatchdogTimer) { clearInterval(calendarWatchdogTimer); calendarWatchdogTimer = null; }
+  _currentCalendarTick = null;
   debounce.cancel('notification-mutation');
   activeHandlers.delete('outlookWebAppNotifications');
 };
@@ -381,20 +386,9 @@ const observeUnreadHandlers = {
 
     // Periodic safety net for changes the mutation observer might miss.
     // Runs a full check (checkOnlyZeroUnread=false) so it can also notify on a
-    // real increase.  Also provides the B3 calendar-pane watchdog: a fully
-    // detached notification pane cannot be detected by its own MutationObserver,
-    // so we poll its isConnected state here too.
-    _currentIntervalTick = () => {
-      checkUnread(false);
-      // B3: Calendar-pane watchdog.
-      if (activeHandlers.has('outlookWebAppNotifications') && notificationPaneRef) {
-        if (!notificationPaneRef.isConnected) {
-          console.log('[Harbour] Calendar pane detached (watchdog); scheduling rebind');
-          teardownCalendarHandler();
-          scheduleRebind();
-        }
-      }
-    };
+    // real increase. Calendar has its own watchdog because the inbox may be
+    // absent when Outlook is displaying a calendar view.
+    _currentIntervalTick = () => checkUnread(false);
     unreadCheckTimer = setInterval(_currentIntervalTick, CONFIG.unreadCheckIntervalMs);
 
     // Establish the baseline without notifying about messages that predate app
@@ -416,7 +410,7 @@ const observeUnreadHandlers = {
 
     console.log("Successfully found notification pane");
 
-    // B3/B4: Store ref at module level so the unread-poll watchdog can check it.
+    // Store the pane for the calendar watchdog, independent of the inbox.
     notificationPaneRef = notificationPane;
     // Tear down any stale calendar handler before registering a new one.
     teardownCalendarHandler();
@@ -427,7 +421,7 @@ const observeUnreadHandlers = {
       // Detect detached notification pane (OWA re-render) and schedule rebind.
       // The MutationObserver callback also checks this, but a replaced parent
       // with no further mutation on the detached subtree may not fire the callback.
-      // The B3 watchdog in the unread poll interval is the safety net for that.
+      // The dedicated calendar watchdog is the safety net for that.
       if (!notificationPane.isConnected) {
         console.log('[Harbour] Notification pane detached (checkNotifications); scheduling rebind');
         teardownCalendarHandler();
@@ -491,6 +485,15 @@ const observeUnreadHandlers = {
       childList: true,
       subtree: true,
     });
+
+    // Calendar monitoring must continue in views with no inbox node.
+    _currentCalendarTick = () => {
+      if (notificationPaneRef && !notificationPaneRef.isConnected) {
+        teardownCalendarHandler();
+        scheduleRebind();
+      }
+    };
+    calendarWatchdogTimer = setInterval(_currentCalendarTick, CONFIG.unreadCheckIntervalMs);
 
     // Initial check
     checkNotifications(true);
@@ -621,6 +624,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     // have been called first so _currentIntervalTick is set.
     _forceIntervalTickForTest() {
       if (typeof _currentIntervalTick === 'function') _currentIntervalTick();
+      if (typeof _currentCalendarTick === 'function') _currentCalendarTick();
     },
     // Test hook: cancel all live timers and disconnect observers so Node's event loop can drain.
     _clearTimersForTest() {

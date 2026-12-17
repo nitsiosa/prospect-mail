@@ -461,3 +461,24 @@ test('K2: formatReminderDetails caps output at 1000 chars', () => {
   const result = obs.formatReminderDetails([bigReminder]);
   assert.ok(result.length <= 1000, `output must be ≤ 1000 chars; got ${result.length}`);
 });
+
+
+test('calendar-only view detects a detached pane and rebinds through its real retry timer', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  t.after(() => { teardown(); t.mock.timers.reset(); });
+  const dom = setupDOM({ withCalendar: true });
+  const lookup = document.querySelector;
+  document.querySelector = (selector) => selector === '[data-folder-name="inbox"]' ? null : lookup(selector);
+  obs._resetUnreadStateForTest();
+  const handlers = obs._initializeForTest();
+  assert.strictEqual(handlers.has('outlookWebAppUnread'), false);
+  assert.strictEqual(handlers.has('outlookWebAppNotifications'), true);
+  dom.calendarPane._connected = false;
+  t.mock.timers.tick(obs.CONFIG.unreadCheckIntervalMs);
+  assert.strictEqual(handlers.has('outlookWebAppNotifications'), false, 'calendar watchdog must run without an inbox');
+  const replacement = { isConnected: true, querySelectorAll: () => [] };
+  document.querySelector = (selector) => selector === '[data-app-section="NotificationPane"]' ? replacement : null;
+  t.mock.timers.tick(obs.CONFIG.handlerRetryDelayMs);
+  assert.strictEqual(handlers.has('outlookWebAppNotifications'), true, 'production retry timer must rebind the calendar');
+  assert.strictEqual(MockMutationObserver.liveCount(), 1, 'one live calendar observer after rebind');
+});

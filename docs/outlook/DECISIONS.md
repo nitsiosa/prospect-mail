@@ -79,3 +79,14 @@ Rationale: Prior to this change a renderer crash left a blank window with no obs
 Date: 2026-10-21
 Decision: Rename the product, windows, notifications, tray, About UI and package artwork to Harbour Mail using the user-supplied Harbour Tide icon. Retain `prospect-mail` as the package, executable, desktop filename, app ID and profile directory.
 Rationale: Stable technical IDs let the rebrand upgrade the existing installation and reuse its Microsoft session without creating a duplicate package/profile or migrating authentication data.
+
+
+## D-018: Review corrections to alert and recovery maintenance
+Date: 2026-12-17
+Implementation note: Keep the calendar watchdog on its own timer so calendar views
+without an inbox still detect a detached reminder pane. Teardown clears both the
+watchdog and observer. The retry test drives the actual scheduled callback.
+Focused/auth renderer failures give the existing tray Reload action; crash-loop
+notifications give the tray Quit action. Notify-only failures do not consume the
+automatic reload budget. These maintenance choices remain subject to live
+corporate acceptance and do not constitute architecture sign-off.
