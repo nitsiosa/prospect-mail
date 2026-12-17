@@ -65,6 +65,16 @@ Date: 2026-10-21
 Decision: Never auto-reload a focused network failure or a visible auth-expired window; allow only one hidden network recovery until a successful load. Keep CI read-only by default, do not persist checkout credentials, scope publish credentials to tag-only steps, and pass verified tag refs to Git without a shell.
 Rationale: A background recovery must not repeatedly disrupt a visible draft. Build-time package scripts do not need release credentials, and workflow-dispatch input must not be shell-interpolated.
 
+## D-016: Deferred throttle and lastNotifiedCount separation
+Date: 2026-12-17
+Decision: Separate lastNotifiedCount (notification baseline) from lastUnreadCount (tray badge). When a notification is throttled, do NOT advance lastNotifiedCount: the pending increase is re-evaluated on the next 5s poll and fires once the throttle window clears. Acknowledged limitation: equal net unread counts (read-one/receive-one) cannot be reliably detected without a message-identity source; not attempted.
+Rationale: Original code advanced lastUnreadCount unconditionally on every checkUnread call, silently consuming pending increases. Deferred approach produces one grouped notification per burst without spam.
+
+## D-017: Bounded render-process-gone recovery with crash-loop protection
+Date: 2026-12-17
+Decision: Register render-process-gone on the main window's webContents (not app-level). Allow up to 2 silent background reloads within 30s; on the 3rd crash within the window surface a "please restart" notification and stop relaunching. Focused window and auth-flow crashes surface a notification instead of reloading to protect drafts.
+Rationale: Prior to this change a renderer crash left a blank window with no observer, no alerts and a stale tray badge indefinitely. App-level registration would catch helper windows; webContents-level registration is scoped to the main OWA window.
+
 ## D-015: Harbour Mail user-visible brand with stable technical identity
 Date: 2026-10-21
 Decision: Rename the product, windows, notifications, tray, About UI and package artwork to Harbour Mail using the user-supplied Harbour Tide icon. Retain `prospect-mail` as the package, executable, desktop filename, app ID and profile directory.
