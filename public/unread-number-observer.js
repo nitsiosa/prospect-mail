@@ -20,7 +20,8 @@ const CONFIG = {
 let unreadCheckTimer;
 let lastUnreadNotificationTime;
 let lastCalendarNotificationTime;
-let lastUnreadCount = 0;           // Track previous unread count
+let lastUnreadCount = 0;           // last value pushed to the tray badge
+let lastNotifiedCount = 0;         // last value for which a notification fired (separate from tray)
 let lastReminderCount = 0;          // Track previous reminder count
 let handlerRetryTimer;
 let loginCheckStarted = false;
@@ -193,55 +194,77 @@ const observeUnreadHandlers = {
     };
 
     const checkUnread = (checkOnlyZeroUnread) => {
-      if (!inboxElement) {
-        console.log("Invalid inbox element");
-        return false;
+      // Detect detached inbox node (OWA folder-pane re-render) and schedule rebind.
+      // isConnected returns false once the element is removed from the live document.
+      if (!inboxElement.isConnected) {
+        console.log('[Harbour] Inbox element detached; clearing handler for rebind');
+        clearInterval(unreadCheckTimer);
+        unreadCheckTimer = null;
+        activeHandlers.delete('outlookWebAppUnread');
+        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
+        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        return;
       }
 
       const unread = getUnreadCount();
 
       console.log(`Found ${unread} unread message(s)`);
 
-      if (unread > 0 || !checkOnlyZeroUnread) {
-        // Only push to the tray when the count actually changed. The periodic
-        // timer and mutation observer both call this every few seconds; sending
-        // an unchanged value makes Electron/Chromium re-publish the tray icon
-        // (new temp dir + NewIcon signal) each time, which races the SNI host on
-        // Wayland/appindicator and leaves the icon blank.
-        if (unread !== lastUnreadCount) {
-          window.electronAPI.updateUnread(unread);
-        }
+      // Tray badge: sync on change, or unconditionally on the baseline call so
+      // any stale badge from before a reload is immediately corrected (even when
+      // unread is 0 — previously a zero count after reload kept the old icon).
+      if (unread !== lastUnreadCount || checkOnlyZeroUnread) {
+        window.electronAPI.updateUnread(unread);
+        lastUnreadCount = unread;
+      }
 
-        // Only show notification if unread count increased
-        if (unread > lastUnreadCount && !checkOnlyZeroUnread) {
-          // Anti-spam: only show notification if enough time has passed
-          const now = new Date();
-          const timeSinceLastNotification = lastUnreadNotificationTime
-            ? now - lastUnreadNotificationTime
-            : Infinity;
+      // Show a notification only on a real increase compared to the last
+      // notified count, and not during the baseline initialisation call.
+      // Using lastNotifiedCount (not lastUnreadCount) is deliberate: when a
+      // notification is throttled we do NOT advance lastNotifiedCount, so the
+      // next periodic poll (5 s) will see the pending increase again and fire
+      // once the throttle window has cleared — "deferred/grouped" rather than
+      // dropped.
+      //
+      // Limitation: when the net count is unchanged (read one, receive one) we
+      // cannot distinguish new mail without a message-identity source; that case
+      // is intentionally not over-promised here.
+      if (unread > lastNotifiedCount && !checkOnlyZeroUnread) {
+        const now = new Date();
+        const timeSinceLastNotification = lastUnreadNotificationTime
+          ? now - lastUnreadNotificationTime
+          : Infinity;
 
-          console.log('Unread notification check:', {
-            unread,
-            lastUnreadCount,
-            timeSinceLastNotification,
-            willShow: timeSinceLastNotification > CONFIG.unreadEmailThrottleMs
-          });
+        console.log('Unread notification check:', {
+          unread,
+          lastNotifiedCount,
+          timeSinceLastNotification,
+          willShow: timeSinceLastNotification > CONFIG.unreadEmailThrottleMs
+        });
 
-          if (!lastUnreadNotificationTime || timeSinceLastNotification > CONFIG.unreadEmailThrottleMs) {
-            if (window.prospectMailConfig && window.prospectMailConfig.showUnreadNotifications === false) {
-              console.log('Unread notification suppressed by user setting (showUnreadNotifications=false)');
-            } else {
-              showNotification({ kind: "mail", count: unread });
-              lastUnreadNotificationTime = now;
-            }
+        if (!lastUnreadNotificationTime || timeSinceLastNotification > CONFIG.unreadEmailThrottleMs) {
+          if (window.prospectMailConfig && window.prospectMailConfig.showUnreadNotifications === false) {
+            console.log('Unread notification suppressed by user setting (showUnreadNotifications=false)');
+            // Advance lastNotifiedCount so the same count does not re-alert if
+            // the user later enables notifications mid-session.
+            lastNotifiedCount = unread;
           } else {
-            console.log(`Unread notification suppressed by anti-spam (need to wait ${CONFIG.unreadEmailThrottleMs}ms)`);
+            showNotification({ kind: "mail", count: unread });
+            lastUnreadNotificationTime = now;
+            lastNotifiedCount = unread;
           }
+        } else {
+          // Throttled: leave lastNotifiedCount unchanged so the increase is
+          // retried on the next poll interval rather than silently dropped.
+          console.log(`Unread notification throttled; pending increase will retry on next poll`);
         }
       }
 
-      // Update tracked count
-      lastUnreadCount = unread;
+      // Baseline: sync lastNotifiedCount to suppress alerts for mail that
+      // was already unread before the observer started.
+      if (checkOnlyZeroUnread) {
+        lastNotifiedCount = unread;
+      }
     };
 
     // Find the navigation pane using semantic attribute (more stable than CSS classes)
@@ -255,8 +278,20 @@ const observeUnreadHandlers = {
 
     console.log("Successfully found inbox element and navigation panel");
 
-    // Observe for DOM changes
+    // Observe for DOM changes. If leftPanel is replaced (OWA SPA navigation),
+    // detect it in the callback and schedule a full rebind rather than
+    // continuing to observe a detached node.
     const observer = new MutationObserver(() => {
+      if (!leftPanel.isConnected) {
+        console.log('[Harbour] Navigation panel detached; scheduling rebind');
+        observer.disconnect();
+        clearInterval(unreadCheckTimer);
+        unreadCheckTimer = null;
+        activeHandlers.delete('outlookWebAppUnread');
+        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
+        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        return;
+      }
       debounce(checkUnread, CONFIG.mutationDebounceMs, "unread-mutation");
     });
     observer.observe(leftPanel, {
@@ -269,7 +304,7 @@ const observeUnreadHandlers = {
     // Runs a full check (checkOnlyZeroUnread=false) so it can also notify on a
     // real increase. Passing true here silently advanced lastUnreadCount without
     // notifying, so when the poll fired before the observer's debounced check a
-    // newly-arrived mail was swallowed (see #415). The unread>lastUnreadCount
+    // newly-arrived mail was swallowed (see #415). The unread>lastNotifiedCount
     // guard plus the anti-spam throttle still prevent duplicate notifications.
     if (unreadCheckTimer) {
       clearInterval(unreadCheckTimer);
@@ -279,7 +314,8 @@ const observeUnreadHandlers = {
     }, CONFIG.unreadCheckIntervalMs);
 
     // Establish the baseline without notifying about messages that predate app
-    // startup. Only later increases represent newly arrived mail.
+    // startup. Always syncs the tray badge (even if 0) to clear any stale state
+    // from a previous session or reload.
     checkUnread(true);
 
     return true;
@@ -297,8 +333,12 @@ const observeUnreadHandlers = {
     console.log("Successfully found notification pane");
 
     const checkNotifications = (suppressNotification = false) => {
-      if (!notificationPane) {
-        console.log("Invalid notification pane element");
+      // Detect detached notification pane (OWA re-render) and schedule rebind.
+      if (!notificationPane.isConnected) {
+        console.log('[Harbour] Notification pane detached; scheduling rebind');
+        activeHandlers.delete('outlookWebAppNotifications');
+        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
+        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
         return false;
       }
 
@@ -344,8 +384,15 @@ const observeUnreadHandlers = {
       lastReminderCount = reminderCount;
     };
 
-    // Observe for DOM changes
+    // Observe for DOM changes. If the pane is replaced, detect and rebind.
     const observer = new MutationObserver(() => {
+      if (!notificationPane.isConnected) {
+        observer.disconnect();
+        activeHandlers.delete('outlookWebAppNotifications');
+        if (handlerRetryTimer) clearTimeout(handlerRetryTimer);
+        handlerRetryTimer = setTimeout(initializeEmailMonitoring, CONFIG.handlerRetryDelayMs);
+        return;
+      }
       debounce(checkNotifications, CONFIG.mutationDebounceMs, "notification-mutation");
     });
     observer.observe(notificationPane, {
@@ -429,6 +476,30 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     _resetLoginStateForTest() {
       loginRequiredReported = false;
       authNeededHits = [];
+    },
+    // Test hook: reset unread tracking state between scenarios.
+    _resetUnreadStateForTest() {
+      lastUnreadCount = 0;
+      lastNotifiedCount = 0;
+      lastUnreadNotificationTime = undefined;
+    },
+    // Expose for assertions in tests.
+    _getLastNotifiedCount() { return lastNotifiedCount; },
+    _getLastUnreadCount() { return lastUnreadCount; },
+    // Test hook: run the email monitoring initialisation with the caller's
+    // global window/document already set up. Returns the activeHandlers set.
+    _initializeForTest() {
+      activeHandlers.clear();
+      if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+      if (handlerRetryTimer) { clearTimeout(handlerRetryTimer); handlerRetryTimer = null; }
+      initializeEmailMonitoring();
+      return activeHandlers;
+    },
+    // Test hook: cancel all live timers so Node's event loop can drain.
+    _clearTimersForTest() {
+      if (unreadCheckTimer) { clearInterval(unreadCheckTimer); unreadCheckTimer = null; }
+      if (handlerRetryTimer) { clearTimeout(handlerRetryTimer); handlerRetryTimer = null; }
+      activeHandlers.clear();
     },
   };
 }

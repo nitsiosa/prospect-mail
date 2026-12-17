@@ -43,6 +43,13 @@ let showWindowFrame;
 const APP_NAME = "Harbour Mail";
 const APP_ICON = path.join(__dirname, "../../assets/harbour_mail.png");
 
+// Renderer crash-loop protection: allow at most this many automatic recoveries
+// within the rolling window before surfacing a "please restart" notification.
+const RENDERER_CRASH_MAX_RECOVERIES = 2;
+const RENDERER_CRASH_WINDOW_MS = 30 * 1000;
+// How long to wait before treating the renderer as unresponsive (ms).
+const RENDERER_UNRESPONSIVE_GRACE_MS = 20 * 1000;
+
 // Microsoft auth domains whose cookies are checked/cleaned for session recovery
 const AUTH_DOMAINS = [
   "login.microsoftonline.com",
@@ -95,6 +102,12 @@ class MailWindowController {
     this.downloadHandler = null;
     this.resumeHandler = null;
     this.federatedAuthPolicy = new FederatedAuthPolicy();
+    // Bounded renderer-crash recovery state.
+    // We allow up to RENDERER_CRASH_MAX_RECOVERIES crashes within
+    // RENDERER_CRASH_WINDOW_MS before giving up and asking the user to restart.
+    this.rendererCrashCount = 0;
+    this.lastRendererCrashAt = 0;
+    this.rendererUnresponsiveTimer = null;
     this.initialMailtoFields = initialProtocolUrl
       ? parseMailto(initialProtocolUrl)
       : null;
@@ -650,6 +663,39 @@ class MailWindowController {
       }
     });
 
+    // Renderer recovery: reload on crash/kill with bounded crash-loop protection.
+    // We do NOT reload if: (a) the user is actively focused on the window (they
+    // may have an in-progress compose) or (b) we have already crashed too many
+    // times in a short window (crash loop — surface a "please restart" notice
+    // instead). We also never auto-reload when the user is on an auth page.
+    this.win.webContents.on("render-process-gone", (_event, details) => {
+      this.handleRendererGone(details);
+    });
+
+    // Unresponsive: wait a grace period before notifying. The app can recover
+    // by itself (heavy page load); we only act if it stays frozen.
+    this.win.on("unresponsive", () => {
+      if (this.rendererUnresponsiveTimer) return; // already waiting
+      this.rendererUnresponsiveTimer = setTimeout(() => {
+        this.rendererUnresponsiveTimer = null;
+        // Re-check: may have recovered by now.
+        if (!this.win || this.win.isDestroyed()) return;
+        console.warn(`[${APP_NAME}] Renderer unresponsive after grace period`);
+        this.showAppNotification(
+          `${APP_NAME} is not responding`,
+          "The app may be frozen. If this persists, restart Harbour Mail."
+        );
+      }, RENDERER_UNRESPONSIVE_GRACE_MS);
+    });
+
+    // Responsive: cancel the unresponsive timer if the page recovers.
+    this.win.on("responsive", () => {
+      if (this.rendererUnresponsiveTimer) {
+        clearTimeout(this.rendererUnresponsiveTimer);
+        this.rendererUnresponsiveTimer = null;
+      }
+    });
+
     // prevent the app quit, hide the window instead.
     this.win.on("close", (e) => {
       //console.log('Log invoked: ' + this.win.isVisible())
@@ -680,6 +726,66 @@ class MailWindowController {
       }
       global.preventAutoCloseApp = false;
     });
+  }
+
+  handleRendererGone(details) {
+    if (!this.win || this.win.isDestroyed()) return;
+
+    const reason = details?.reason ?? 'unknown';
+    console.warn(`[${APP_NAME}] render-process-gone`, { reason });
+
+    // Clean intentional exits (e.g. navigation away, explicit reload) with no
+    // recovery action — Electron fires this event for clean exits too.
+    if (reason === 'clean-exit') return;
+
+    // If the user is focused on the window they may have an in-progress compose
+    // draft. Do not silently reload under their cursor — surface a notification
+    // so they can decide to restart.
+    const isFocused = this.win.isFocused();
+
+    // Don't auto-reload during an auth flow: the page navigated to a login URL.
+    const currentUrl = !this.win.isDestroyed()
+      ? this.win.webContents.getURL()
+      : '';
+    const isAuth = isAuthenticationUrl(currentUrl);
+
+    const now = Date.now();
+
+    // Reset the crash count if the last crash was outside the rolling window.
+    if (now - this.lastRendererCrashAt > RENDERER_CRASH_WINDOW_MS) {
+      this.rendererCrashCount = 0;
+    }
+    this.lastRendererCrashAt = now;
+    this.rendererCrashCount += 1;
+
+    if (this.rendererCrashCount > RENDERER_CRASH_MAX_RECOVERIES) {
+      // Crash loop detected: notify and stop relaunching.
+      console.error(
+        `[${APP_NAME}] Renderer crashed ${this.rendererCrashCount} times in ${RENDERER_CRASH_WINDOW_MS / 1000}s — ` +
+        'crash loop suspected; not reloading'
+      );
+      this.showAppNotification(
+        `${APP_NAME} keeps crashing`,
+        'Please close and reopen Harbour Mail to recover.'
+      );
+      return;
+    }
+
+    if (isFocused || isAuth) {
+      // Notify but don't reload: protect the user's focused session.
+      this.showAppNotification(
+        `${APP_NAME} encountered an error`,
+        isFocused
+          ? 'The page crashed. Close and reopen Harbour Mail to recover.'
+          : 'The page crashed during sign-in. Please restart to try again.'
+      );
+      return;
+    }
+
+    // Background window, recoverable crash: silently reload.
+    console.log(`[${APP_NAME}] Reloading after renderer crash (attempt ${this.rendererCrashCount})`);
+    this.networkRecoveryPending = false; // allow network recovery after reload
+    this.reloadWindowSilently();
   }
 
   addUnreadNumberObserver() {
