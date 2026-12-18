@@ -185,6 +185,13 @@ npm run dist:linux:flatpak
 npm run dist:linux:appimage
 ```
 
+> **Electron version per target.** deb, AppImage and the other targets build
+> with Electron 44 (`devDependencies`). Snap builds must stay on Electron 42
+> because of the AppArmor D-Bus tray issue (see `tray-controller.js`). Before
+> a snap build, run `npm i --no-save electron@^42.10.1`. Use `npm ci` to
+> return to Electron 44 afterwards. Note that `npm run dist:linux:x64` also
+> includes the snap target, so build the other targets and snap separately.
+
 Build the application for macOS (arm64 and x64)
 
 ```shell

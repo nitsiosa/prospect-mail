@@ -100,7 +100,7 @@ test("release workflows do not expose publish credentials during npm ci", () => 
   );
   assert.equal(
     [...buildWorkflow.matchAll(/persist-credentials:\s*false/g)].length,
-    3
+    4
   );
   assert.doesNotMatch(
     releaseNotesWorkflow,
