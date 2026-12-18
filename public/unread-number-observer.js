@@ -58,6 +58,15 @@ const showNotification = (request) => {
   window.electronAPI.showNotification(request);
 };
 
+// Observer liveness heartbeat (H-04): hard-coded defaults, no-op without preload.
+const HEARTBEAT_INTERVAL_MS = 30000;
+let heartbeatTimer = null;
+const sendHeartbeat = () => {
+  if (typeof window.electronAPI?.observerHeartbeat === 'function') {
+    window.electronAPI.observerHeartbeat({ unreadCount: lastUnreadCount });
+  }
+};
+
 // ── Session-expiry / sign-in detection ─────────────────────────────────────
 // Outlook Web never surfaces MSAL's `interaction_required`. Instead its data
 // layer rejects failed calls with "<operation> failed: AuthNeeded" while the
@@ -508,6 +517,11 @@ const initializeEmailMonitoring = () => {
   if (!loginCheckStarted) {
     startLoginCheck();
     loginCheckStarted = true;
+  }
+
+  if (!heartbeatTimer && typeof window.electronAPI?.observerHeartbeat === 'function') {
+    sendHeartbeat();
+    heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
   }
 
   // Sign-in pages do not contain the Outlook mail/reminder DOM. Avoid an

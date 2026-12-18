@@ -7,4 +7,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.send("show-notification", request),
   reportLoginRequired: (reason) =>
     ipcRenderer.send("report-login-required", reason),
+  observerHeartbeat: ({ unreadCount } = {}) =>
+    ipcRenderer.send("observer-heartbeat", { ts: Date.now(), unreadCount }),
 });

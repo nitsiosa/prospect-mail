@@ -39,6 +39,7 @@ const {
   toTeamsProtocolUrl,
 } = require("./url-router");
 const { chooseShowAction } = require("./window-state");
+const { armObserverHeartbeat } = require("./observer-heartbeat");
 
 let showWindowFrame;
 const APP_NAME = "Harbour Mail";
@@ -458,6 +459,7 @@ class MailWindowController {
       },
     });
     mainWindowState.manage(this.win);
+    armObserverHeartbeat(this.win);
     this.ownedWebContents.clear();
     this.configureWebContents(this.win.webContents, { allowIpc: true });
     this.configureDownloadHandling(this.win.webContents.session);
