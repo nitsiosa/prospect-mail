@@ -8,6 +8,7 @@ const {
 } = require("electron");
 const { spawn } = require("child_process");
 const settings = require("../settings");
+const windowStateKeeper = require("electron-window-state");
 const getClientFile = require("./client-injector");
 const path = require("path");
 const { sanitizeDownloadFilename } = require("./download-security");
@@ -424,12 +425,17 @@ class MailWindowController {
   init() {
     this.reloadSettings();
 
+    const mainWindowState = windowStateKeeper({
+      defaultWidth: 1400,
+      defaultHeight: 900,
+    });
+
     // Create the browser window.
     this.win = new BrowserWindow({
-      x: 100,
-      y: 100,
-      width: 1400,
-      height: 900,
+      x: mainWindowState.x ?? 100,
+      y: mainWindowState.y ?? 100,
+      width: mainWindowState.width,
+      height: mainWindowState.height,
       frame: showWindowFrame,
       autoHideMenuBar: true,
 
@@ -451,6 +457,7 @@ class MailWindowController {
         backgroundThrottling: false,
       },
     });
+    mainWindowState.manage(this.win);
     this.ownedWebContents.clear();
     this.configureWebContents(this.win.webContents, { allowIpc: true });
     this.configureDownloadHandling(this.win.webContents.session);
