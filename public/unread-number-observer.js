@@ -60,6 +60,11 @@ const showNotification = (request) => {
 
 // Observer liveness heartbeat (H-04): hard-coded defaults, no-op without preload.
 const HEARTBEAT_INTERVAL_MS = 30000;
+// Main pushes observerHeartbeatIntervalMs via window.prospectMailConfig (no new IPC).
+const heartbeatIntervalMs = () => {
+  const v = window.prospectMailConfig?.observerHeartbeatIntervalMs;
+  return Number.isFinite(v) && v >= 0 ? v : HEARTBEAT_INTERVAL_MS;
+};
 let heartbeatTimer = null;
 const sendHeartbeat = () => {
   if (typeof window.electronAPI?.observerHeartbeat === 'function') {
@@ -519,9 +524,10 @@ const initializeEmailMonitoring = () => {
     loginCheckStarted = true;
   }
 
-  if (!heartbeatTimer && typeof window.electronAPI?.observerHeartbeat === 'function') {
+  const hbMs = heartbeatIntervalMs();
+  if (hbMs > 0 && !heartbeatTimer && typeof window.electronAPI?.observerHeartbeat === 'function') {
     sendHeartbeat();
-    heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
+    heartbeatTimer = setInterval(sendHeartbeat, hbMs);
   }
 
   // Sign-in pages do not contain the Outlook mail/reminder DOM. Avoid an
