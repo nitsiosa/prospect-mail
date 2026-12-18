@@ -40,11 +40,20 @@ jobs:
   build-and-release:
     needs: test
     runs-on: ${{ matrix.runner }}
+    # macOS matrix entries are advisory on forks: the free macos-15 arm64
+    # runner pool is frequently starved outside the upstream repo and the
+    # job sits unassigned until GitHub cancels it (zero steps executed).
+    # Making the whole build non-blocking on forks keeps real failures
+    # (lint, tests, Linux/Windows/snap builds) visible while letting the
+    # PR be merged. Upstream (julian-alarcon/prospect-mail) continues to
+    # enforce every matrix entry.
+    continue-on-error: ${{ matrix.os == 'macos' && github.repository != 'julian-alarcon/prospect-mail' }}
     permissions:
       contents: write
 
     # Platforms to build on/for
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { runner: ubuntu-26.04,      os: ubuntu,  arch: x64   }  # Linux x64
