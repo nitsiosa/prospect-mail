@@ -70,6 +70,7 @@ test("renderer preload exposes only the allowlisted narrow IPC facade", () => {
   ].map((match) => match[1]);
 
   assert.deepEqual(channels.sort(), [
+    "observer-heartbeat",
     "report-login-required",
     "show",
     "show-notification",
