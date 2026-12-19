@@ -107,15 +107,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_TOKEN }}
 
-      - name: Upload snap to GitHub Release
-        if: |
-          startsWith(github.ref, 'refs/tags/') &&
-          matrix.os == 'ubuntu' &&
-          matrix.arch == 'x64'
-        run: gh release upload ${{ github.ref_name }} dist/*.snap --clobber
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Build for test only macos
         if: |
           !startsWith(github.ref, 'refs/tags/') &&
@@ -143,6 +134,58 @@ jobs:
         run: npm run dist:windows:${{ matrix.arch }} -- --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-and-release-snap-x64:
+    needs: test
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out Git repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js and NPM
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenjp2-tools
+          sudo snap install snapcraft --classic
+
+      - name: Install and initialize LXD
+        uses: canonical/setup-lxd@v1
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Snap stays on Electron 42 because of the AppArmor D-Bus tray issue
+      # documented in src/controller/tray-controller.js. deb / AppImage / etc.
+      # ship on Electron 44; snap gets its own pinned toolchain per build.
+      - name: Pin Electron 42 for snap build
+        run: npm i --no-save electron@^42.10.1
+
+      - name: Build snap for test only
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: npm run dist:linux:snap:x64 -- --publish never
+
+      - name: Release snap
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: npm run dist:linux:snap:x64 -- --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_TOKEN }}
+
+      - name: Upload x64 snap to GitHub Release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: gh release upload ${{ github.ref_name }} dist/*.snap --clobber
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   build-and-release-snap-arm64:
     needs: test
@@ -172,6 +215,12 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # Snap stays on Electron 42 because of the AppArmor D-Bus tray issue
+      # documented in src/controller/tray-controller.js. deb / AppImage / etc.
+      # ship on Electron 44; snap gets its own pinned toolchain per build.
+      - name: Pin Electron 42 for snap build
+        run: npm i --no-save electron@^42.10.1
 
       - name: Build snap for test only
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

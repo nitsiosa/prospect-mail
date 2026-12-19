@@ -37,7 +37,7 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
     "dist:linux": "electron-builder --linux",
-    "dist:linux:x64": "electron-builder --x64 -l AppImage deb pacman rpm flatpak tar.gz snap",
+    "dist:linux:x64": "electron-builder --x64 -l AppImage deb pacman rpm flatpak tar.gz",
     "dist:linux:arm64": "electron-builder --arm64 -l AppImage deb pacman rpm flatpak tar.gz",
     "dist:linux:x64:snap": "electron-builder --x64 -l snap",
     "dist:linux:arm64:snap": "electron-builder --arm64 -l snap",
@@ -74,7 +74,7 @@
     "electron-window-state": "5.0.3"
   },
   "devDependencies": {
-    "electron": "^42.10.1",
+    "electron": "^44.9.0",
     "electron-builder": "^26.15.7"
   },
   "optionalDependencies": {
