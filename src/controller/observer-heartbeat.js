@@ -1,9 +1,17 @@
 const { ipcMain } = require("electron");
 
-const HEARTBEAT_TIMEOUT_MS = 90000;
+const DEFAULT_TIMEOUT_MS = 90000;
 const WATCHDOG_INTERVAL_MS = 30000;
 
+function readTimeoutMs() {
+  // Lazy require: avoids a circular import and reads settings at arm time.
+  const value = require("../settings").get("observerHeartbeatTimeoutMs");
+  return Number.isFinite(value) && value >= 0 ? value : DEFAULT_TIMEOUT_MS;
+}
+
 function armObserverHeartbeat(win) {
+  const timeoutMs = readTimeoutMs();
+  if (timeoutMs === 0) return () => {};
   const wc = win.webContents;
   let lastHeartbeatTs = 0;
   let warned = false;
@@ -15,7 +23,7 @@ function armObserverHeartbeat(win) {
     warned = false;
   };
   const check = () => {
-    if (!warned && lastHeartbeatTs !== 0 && Date.now() - lastHeartbeatTs > HEARTBEAT_TIMEOUT_MS) {
+    if (!warned && lastHeartbeatTs !== 0 && Date.now() - lastHeartbeatTs > timeoutMs) {
       warned = true;
       console.warn("[observer-heartbeat] missing");
     }

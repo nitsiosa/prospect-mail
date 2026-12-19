@@ -810,6 +810,7 @@ class MailWindowController {
         settings.get("unreadNotificationSource") === "favorites"
           ? "favorites"
           : "inbox",
+      observerHeartbeatIntervalMs: settings.get("observerHeartbeatIntervalMs"),
     };
     const setConfig = `window.prospectMailConfig = Object.assign(window.prospectMailConfig || {}, ${JSON.stringify(config)});`;
 

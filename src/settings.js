@@ -29,6 +29,11 @@ const settings = new Store({
     //   "inbox"     — the Inbox folder only (default, original behaviour)
     //   "favorites" — sum of unread across the Outlook Favorites folders
     unreadNotificationSource: "inbox",
+    // Observer liveness heartbeat (H-04). Both in milliseconds; 0 disables.
+    // Interval: how often the page observer sends a heartbeat to main.
+    observerHeartbeatIntervalMs: 30000,
+    // Timeout: silence after which main warns (0 disables the watchdog).
+    observerHeartbeatTimeoutMs: 90000,
     // Linux mailto integration is opt-in from the tray menu. The package does
     // not advertise itself as a handler until the user explicitly confirms.
     mailtoHandlerEnabled: false,
